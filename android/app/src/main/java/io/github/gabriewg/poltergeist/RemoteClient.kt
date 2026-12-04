@@ -61,6 +61,9 @@ class RemoteClient(
         fun onError(message: String)
         fun onClosed()
 
+        /** Queda de rede (nao e' recusa do servidor): vale tentar reconectar. */
+        fun onDropped(message: String) = onError(message)
+
         /** Pareamento por QR concluido: guarde id+chave para as proximas conexoes. */
         fun onPaired(id: String, key: String, name: String) {}
 
@@ -270,7 +273,7 @@ class RemoteClient(
                 if (pinFailure != null) {
                     post { listener?.onFingerprintMismatch(pinFailure.expected, pinFailure.actual) }
                 } else {
-                    post { listener?.onError(describe(e, host)) }
+                    post { listener?.onDropped(describe(e, host)) }
                 }
             }
         } finally {

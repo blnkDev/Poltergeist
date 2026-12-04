@@ -82,6 +82,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var deviceName = ""
     private var pendingPair: Pairing.Info? = null
     private val REQ_CAMERA = 1001
+    private val MAX_RETRIES = 10
 
     private val sticky = LinkedHashSet<String>()
     private val modButtons = HashMap<String, TextView>()
@@ -93,6 +94,9 @@ class MainActivity : Activity(), RemoteView.Listener {
     private val profileKeys = arrayOf("casa", "fora")
 
     private val ui = Handler(Looper.getMainLooper())
+
+    private var retryAttempt = 0
+    private var retryAction: Runnable? = null
 
     // ------------------------------------------------------------ ciclo de vida
 
@@ -180,6 +184,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     }
 
     override fun onDestroy() {
+        cancelRetry()
         client?.stop()
         client = null
         super.onDestroy()
@@ -589,6 +594,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
             override fun onConnected() {
                 if (client !== c) return
+                retryAttempt = 0
                 connectBtn.isEnabled = true
                 connectStatus.text = ""
                 showRemote()
@@ -651,8 +657,14 @@ class MainActivity : Activity(), RemoteView.Listener {
                 handleFailure(message)
             }
 
+            override fun onDropped(message: String) {
+                if (client !== c) return
+                if (connected) scheduleRetry(host, port, pin, fingerprint) else handleFailure(message)
+            }
+
             override fun onFingerprintMismatch(expected: String, actual: String) {
                 if (client !== c) return
+                cancelRetry()
                 val eraPareamento = pendingPair != null
                 pendingPair = null
                 client = null
@@ -699,7 +711,42 @@ class MainActivity : Activity(), RemoteView.Listener {
         warningBanner.visibility = View.GONE
     }
 
+    /**
+     * Queda de rede com a sessao aberta: mantem a tela remota e tenta de novo com
+     * espera crescente (1s ... 15s). A credencial do aparelho ja foi gravada no
+     * pareamento, entao o PIN/QR nao e' reenviado. Falhas do servidor (PIN, bloqueio)
+     * e chave diferente nao passam por aqui.
+     */
+    private fun scheduleRetry(host: String, port: Int, pin: String?, fingerprint: String) {
+        if (retryAttempt >= MAX_RETRIES) {
+            retryAttempt = 0
+            handleFailure("conexão perdida")
+            return
+        }
+        client?.stop()
+        client = null
+        val delay = minOf(1000L shl retryAttempt, 15000L)
+        retryAttempt++
+        warningBanner.text = "Reconectando… ($retryAttempt/$MAX_RETRIES)"
+        warningBanner.visibility = View.VISIBLE
+        val action = Runnable {
+            retryAction = null
+            if (connected && client == null) {
+                startClient(host, port, pin, presets[presetIndex], fingerprint, device = loadDevice())
+            }
+        }
+        retryAction = action
+        ui.postDelayed(action, delay)
+    }
+
+    private fun cancelRetry() {
+        retryAction?.let { ui.removeCallbacks(it) }
+        retryAction = null
+        retryAttempt = 0
+    }
+
     private fun handleFailure(message: String) {
+        cancelRetry()
         val c = client
         client = null
         c?.stop()
@@ -759,6 +806,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     }
 
     private fun disconnect() {
+        cancelRetry()
         val c = client
         client = null
         c?.stop()
